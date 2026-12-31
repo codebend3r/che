@@ -145,13 +145,13 @@ hard-reset-all-branches-dr() {
   che_notify 7 $?
 }
 
-# Remove every linked worktree, then prune stale admin records
+# Remove linked worktrees whose branch is merged, then prune stale records
 prune-worktrees() {
   DRY_RUN=false "$CHE_PYTHON" "$CHE_BIN/git/prune-worktrees.py" "$@"
   che_notify 4 $?
 }
 
-# Remove every linked worktree, then prune stale admin records (preview only)
+# Remove linked worktrees whose branch is merged, then prune stale records (preview only)
 prune-worktrees-dr() {
   DRY_RUN=true "$CHE_PYTHON" "$CHE_BIN/git/prune-worktrees.py" "$@"
   che_notify 7 $?

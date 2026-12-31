@@ -256,7 +256,7 @@ All scripts share the same CLI conventions:
 | `checkout-my-branches` | Check out recent remote branches you authored that aren't local yet |  |
 | `clean-stale-branches` | Delete local branches whose upstream is gone | `clean-stale-branches-dr` |
 | `hard-reset-all-branches` | Check out every local branch and hard reset it to origin/<branch> | `hard-reset-all-branches-dr` |
-| `prune-worktrees` | Remove every linked worktree, then prune stale admin records | `prune-worktrees-dr` |
+| `prune-worktrees` | Remove linked worktrees whose branch is merged, then prune stale records | `prune-worktrees-dr` |
 | `sync-all-branches` | Update every branch and worktree, pruning what has been merged | `sync-all-branches-dr` |
 | `sync-all-repos` | Run sync-all-branches in every repo, skipping ones that have not moved | `sync-all-repos-dr` |
 | `update-from-origin` | Alias of sync-all-branches | `--dry-run` |

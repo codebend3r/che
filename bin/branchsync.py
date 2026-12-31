@@ -489,7 +489,7 @@ class BranchSync:
                 "--head",
                 branch,
                 "--json",
-                "number,headRefOid,mergedAt",
+                "number,headRefOid,mergedAt,baseRefName",
             ],
             cwd=self.root,
             check=False,
@@ -503,6 +503,9 @@ class BranchSync:
             return ""
         tip_time = int(self.output("log", "-1", "--format=%ct", tip))
         for pull in pulls:
+            # A stacked PR merged into its parent branch has not reached a base.
+            if pull["baseRefName"] not in BASE_BRANCHES:
+                continue
             # Lenient: a PR head GitHub has since garbage-collected is simply
             # not an ancestor, and the merge time still decides.
             contains = self.succeeds("merge-base", "--is-ancestor", tip, pull["headRefOid"])
@@ -525,6 +528,16 @@ class BranchSync:
         if self.output("rev-list", "--count", ref, "--not", *self.bases) == "0":
             return self.merged_pull_request(branch, self.rev(ref))
         return self.merged_reason(branch)
+
+    def resolve_upstream(self, branch: str, configured: str) -> tuple[str, bool]:
+        """``branch``'s upstream ref, and whether origin has since deleted it.
+
+        An unconfigured branch falls back to ``origin/<branch>``; "" when that
+        does not exist either.
+        """
+        fallback = f"refs/remotes/origin/{branch}"
+        upstream = configured or (fallback if self.has_ref(fallback) else "")
+        return upstream, bool(upstream) and not self.has_ref(upstream)
 
     def proven_merged(self, branch: str, upstream: str, *, gone: bool) -> str:
         """Why ``branch`` counts as merged into a main or dev branch, or "".
@@ -659,10 +672,8 @@ class BranchSync:
                 self.update_one(branch, upstream, occupied.get(branch))
 
     def update_one(self, branch: str, upstream: str, tree: Worktree | None) -> None:
-        if not upstream and self.has_ref(f"refs/remotes/origin/{branch}"):
-            upstream = f"refs/remotes/origin/{branch}"
+        upstream, gone = self.resolve_upstream(branch, upstream)
         try:
-            gone = bool(upstream) and not self.has_ref(upstream)
             if reason := self.proven_merged(branch, upstream, gone=gone):
                 self.drop_merged(branch, reason, tree)
             elif not upstream:

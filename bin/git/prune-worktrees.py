@@ -1,19 +1,23 @@
 #!/usr/bin/env python3
-"""🌿 Remove every linked worktree in the current repository, then prune records.
+"""🌿 Remove every linked worktree whose branch is merged, then prune records.
 
-The main worktree (the one containing .git) is always left untouched; every
-other worktree goes, locked or not, dirty or not, mid-rebase or not. A lock is
-dropped first, an operation in progress (rebase, merge, cherry-pick, revert,
-bisect) is aborted, and uncommitted tracked and untracked work is stashed so
-`git stash list` still has it after the directory is gone. --force removes
-without stashing. One failure never stops the rest.
+Fetch once, then remove each worktree whose branch is proven merged into
+origin's main, master, dev or develop: by content, so a squash merge counts, or
+by a merged GitHub PR. Every other worktree is kept and reported with the
+reason, --force or not. So is the main worktree (the one containing .git).
+
+A merged worktree goes even when locked, dirty or mid-rebase: the lock is
+dropped, an operation in progress (rebase, merge, cherry-pick, revert, bisect)
+is aborted, and uncommitted tracked and untracked work is stashed so
+`git stash list` still has it after the directory is gone. Its branch stays.
+One failure never stops the rest.
 
 Usage:
   prune-worktrees.py [--dry-run] [--force]
 
 Options:
   --dry-run    Show what would be removed, change nothing
-  --force      Discard uncommitted changes instead of stashing them
+  --force      Discard a merged worktree's uncommitted changes, don't stash them
   --help       Show help
 
 Env:
@@ -22,22 +26,26 @@ Env:
 
 from __future__ import annotations
 
+import subprocess
 import sys
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from branchsync import BranchSync, failure, operation_branch
 from gitutils import (
     Worktree,
     abort_operation,
+    fetch_remotes,
     in_progress,
+    local_branches,
     skip_git_hooks,
     stash_everything,
     worktree_is_clean,
     worktrees,
 )
-from report import FAIL, OK, PLAN, Listing, Outcome, Tally, duration, plural
+from report import FAIL, OK, PLAN, SAME, Listing, Outcome, Tally, duration, plural
 from utils import (
     add_bool_flag,
     build_parser,
@@ -53,7 +61,7 @@ from utils import (
     warning,
 )
 
-__version__ = "3.0.0"
+__version__ = "4.0.0"
 
 
 class Prune(Outcome):
@@ -62,7 +70,27 @@ class Prune(Outcome):
     STASHED = (OK, "removed", "Removed, work stashed", Listing.ALL)
     REMOVED = (OK, "removed", "Removed")
     WOULD_REMOVE = (PLAN, "would remove", "Would remove")
-    KEPT = (FAIL, "failed", "Could not remove", Listing.ALL)
+    KEPT = (SAME, "kept", "Not merged, kept", Listing.ALL)
+    FAILED = (FAIL, "failed", "Could not remove", Listing.ALL)
+
+
+def unmerged_reason(sync: BranchSync, worktree: Worktree, upstreams: dict[str, str]) -> str:
+    """Why ``worktree`` must stay, or "" when its branch is proven merged."""
+    path = Path(worktree.path)
+    if not path.is_dir() and not worktree.locked:
+        return ""  # only a stale record is left, which `git worktree prune` drops anyway
+    branch = worktree.branch or (operation_branch(path) if path.is_dir() else "")
+    if not branch:
+        return "detached HEAD, so no branch to check"
+    upstream, gone = sync.resolve_upstream(branch, upstreams.get(branch, ""))
+    if upstream in sync.bases:
+        # `git worktree add -b x origin/main` tracks main itself. That says
+        # nothing about x, and would make a new branch look merged as soon as
+        # main moved on.
+        upstream = ""
+    if sync.proven_merged(branch, upstream, gone=gone):
+        return ""
+    return f"{branch} is not proven merged"
 
 
 def preview(tally: Tally[Prune], worktree: Worktree, force: bool) -> None:
@@ -83,8 +111,8 @@ def remove(tally: Tally[Prune], worktree: Worktree, main_wt: Path, force: bool) 
     """Remove ``worktree``, unlocking, aborting and stashing first as needed."""
     path = Path(worktree.path)
 
-    def keep(reason: str) -> None:
-        tally.flag(Prune.KEPT, str(path), reason)
+    def fail(reason: str) -> None:
+        tally.flag(Prune.FAILED, str(path), reason)
 
     done: list[str] = []
     if worktree.locked:
@@ -92,12 +120,12 @@ def remove(tally: Tally[Prune], worktree: Worktree, main_wt: Path, force: bool) 
         done.append("unlocked")
     stash = ""
     # DELIBERATE DIVERGENCE: a dirty or mid-operation worktree used to be
-    # kept unless --force was given. Every linked worktree goes now; the
+    # kept unless --force was given. Every merged worktree goes now; the
     # operation is aborted and the work is stashed so nothing is lost.
     if path.is_dir():
         if in_progress(path):
             if not abort_operation(path):
-                keep("could not abort the operation in progress")
+                fail("could not abort the operation in progress")
                 return
             done.append("aborted the operation in progress")
         if not force:
@@ -106,7 +134,7 @@ def remove(tally: Tally[Prune], worktree: Worktree, main_wt: Path, force: bool) 
                     path, f"che prune-worktrees: {worktree.branch or path.name} ({path})"
                 )
             except OSError as exc:
-                keep(str(exc))
+                fail(str(exc))
                 return
     removal = run(
         ["git", "worktree", "remove", "--force", str(path)],
@@ -115,7 +143,7 @@ def remove(tally: Tally[Prune], worktree: Worktree, main_wt: Path, force: bool) 
         capture=True,
     )
     if removal.returncode:
-        keep((removal.stderr or "").strip() or "git worktree remove failed")
+        fail((removal.stderr or "").strip() or "git worktree remove failed")
     elif stash:
         done.append(f"stashed {stash[:7]}")
         tally.record(Prune.STASHED, str(path), ", ".join(done), item=f"{path}: {stash}")
@@ -126,7 +154,7 @@ def remove(tally: Tally[Prune], worktree: Worktree, main_wt: Path, force: bool) 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser(
         prog="prune-worktrees",
-        description="🌿 Remove every linked worktree, then prune stale admin records.",
+        description="🌿 Remove linked worktrees whose branch is merged, then prune stale records.",
     )
     add_bool_flag(
         parser,
@@ -137,7 +165,7 @@ def main(argv: list[str] | None = None) -> int:
     add_bool_flag(
         parser,
         "--force",
-        help="Discard uncommitted changes instead of stashing them",
+        help="Discard a merged worktree's uncommitted changes, don't stash them",
     )
     args = parser.parse_args(argv)
     started = time.monotonic()
@@ -156,18 +184,46 @@ def main(argv: list[str] | None = None) -> int:
     # and refused outright when the main worktree had uncommitted changes.
     # Removing linked worktrees never needs the main one's branch to change,
     # so git runs from the main worktree as it is.
-    info("🔍 Listing worktrees...")
+    # Fetched for a preview too: both must judge what origin holds now.
+    fetch_remotes()
+    info("🔍 Checking which worktrees are merged...")
     main, *linked = worktrees()
     main_wt = Path(main.path)
+    # Only its merge proofs are used, and those change nothing. It skips asking
+    # GitHub in its own dry run, which would make this preview miss worktrees
+    # the real run removes.
+    sync = BranchSync(main_wt, dry_run=False)
+    upstreams = {branch: upstream for branch, upstream in local_branches("upstream", cwd=main_wt)}
+    # Innermost first, so a worktree nested in another is settled before the
+    # one around it, whose removal would delete it too.
+    linked.sort(key=lambda worktree: len(Path(worktree.path).parts), reverse=True)
+    staying: list[Path] = []
 
     tally = Tally(Prune)
     with tally.progress(len(linked)) as progress:
         for worktree in linked:
             progress.step(worktree.path)
-            if args.dry_run:
+            path = Path(worktree.path)
+            try:
+                # DELIBERATE DIVERGENCE: every linked worktree used to go. Now
+                # only one whose branch is proven merged does.
+                reason = unmerged_reason(sync, worktree, upstreams)
+            except (subprocess.CalledProcessError, OSError) as exc:
+                tally.flag(Prune.FAILED, worktree.path, failure(exc))
+                staying.append(path)
+                continue
+            nested = next((kept for kept in staying if kept.is_relative_to(path)), None)
+            if not reason and nested:
+                reason = f"merged, but holds the kept worktree {nested}"
+            if reason:
+                tally.flag(Prune.KEPT, worktree.path, reason)
+                staying.append(path)
+            elif args.dry_run:
                 preview(tally, worktree, args.force)
             else:
                 remove(tally, worktree, main_wt, args.force)
+                if path.is_dir():
+                    staying.append(path)
 
     # Captured so its lines land under the table instead of between events.
     prune = ["git", "worktree", "prune", "--verbose", *(["--dry-run"] if args.dry_run else [])]
@@ -190,8 +246,10 @@ def main(argv: list[str] | None = None) -> int:
         notes=notes,
     )
     print()
-    if count := tally.count(Prune.KEPT):
-        warning(f"⚠️  {plural(count, 'worktree')} could not be removed. Every other one still was.")
+    if count := tally.count(Prune.FAILED):
+        warning(
+            f"⚠️  {plural(count, 'worktree')} could not be removed. The rest were still handled."
+        )
         return 1
     if args.dry_run:
         dry_run_complete("removed")

@@ -177,6 +177,10 @@ works around the pin rather than counting it as a failure:
   A matching fingerprint is reported from cache and nothing runs. Dirty repos
   are synced (sync-all-branches stashes their work), not skipped. It calls no
   git command that changes a repo itself, so it needs no `skip_git_hooks()`.
+- `prune-worktrees` removes only linked worktrees whose branch
+  `BranchSync.proven_merged` proves merged, and keeps the branch. Unmerged and
+  detached ones are kept and reported (`Not merged, kept`), which is not a
+  failure. Its preview fetches and asks GitHub, so it matches the real run.
 - Every script in `bin/git/` that touches branches (these five plus
   `prune-worktrees`) calls `skip_git_hooks()` first, so no repo hook
   (lefthook, husky) runs on their checkouts and rebases. A new script in

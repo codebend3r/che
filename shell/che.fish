@@ -78,12 +78,12 @@ function hard-reset-all-branches-dr --description 'Check out every local branch 
     che_notify 7 $status
 end
 
-function prune-worktrees --description 'Remove every linked worktree, then prune stale admin records'
+function prune-worktrees --description 'Remove linked worktrees whose branch is merged, then prune stale records'
     env DRY_RUN=false "$CHE_PYTHON" "$CHE_BIN/git/prune-worktrees.py" $argv
     che_notify 4 $status
 end
 
-function prune-worktrees-dr --description 'Remove every linked worktree, then prune stale admin records (preview only)'
+function prune-worktrees-dr --description 'Remove linked worktrees whose branch is merged, then prune stale records (preview only)'
     env DRY_RUN=true "$CHE_PYTHON" "$CHE_BIN/git/prune-worktrees.py" $argv
     che_notify 7 $status
 end
